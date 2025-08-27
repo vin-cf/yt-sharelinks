@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>YT Sharelinks</title>
+  <style>
+    :root { color-scheme: light dark; --muted:#666; --border:#ddd; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Arial; }
+    header { padding: 16px 20px; border-bottom:1px solid var(--border); }
+    .wrap { max-width: 1100px; margin: 0 auto; padding: 20px; }
+    textarea, input, select { border:1px solid var(--border); border-radius:10px; padding:10px; }
+    button { padding: 10px 14px; border-radius: 10px; border:1px solid var(--border); background:#fafafa; cursor:pointer; }
+    button:hover { background:#f0f0f0; }
+    .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+    .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap:14px; margin-top: 18px; }
+    .card { border:1px solid var(--border); border-radius:12px; overflow:hidden; background:#fff; display:flex; flex-direction:column; }
+    .thumb { aspect-ratio:16/9; width:100%; object-fit:cover; display:block; }
+    .meta { padding:10px; font-size:14px; display:flex; align-items:center; justify-content:space-between; gap:8px; }
+    .small { color:var(--muted); font-size:12px; }
+    .topbar { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+    .tag { display:inline-block; padding:2px 8px; border-radius:999px; border:1px solid var(--border); margin-right:6px; font-size:12px; }
+    .controls { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:10px 0; }
+    .pill { border-radius:999px; padding:6px 10px; }
+    .toolbar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap topbar">
+      <h1 style="margin:0;">YT Sharelinks</h1>
+      <div class="toolbar">
+        <button id="refresh">Refresh</button>
+        <a id="bulk" href="#" target="_blank"><button>Open Bulk #1</button></a>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section>
+      <h2>Paste / Merge</h2>
+      <p class="small">Paste URLs or IDs. Optional tags (comma-separated) will be attached to new (and existing) items.</p>
+      <form id="ingestForm">
+        <textarea id="links" placeholder="Paste YouTube links or IDs..." style="width:100%; min-height:140px;"></textarea>
+        <div class="controls">
+          <input id="tags" type="text" placeholder="tags e.g. watchlater,funny" />
+          <button type="submit">Save / Merge</button>
+          <span id="status" class="small"></span>
+        </div>
+      </form>
+    </section>
+
+    <section style="margin-top:26px;">
+      <h2>Library (<span id="count">0</span>)</h2>
+      <div class="controls">
+        <input id="q" type="text" placeholder="search id..." />
+        <select id="tagFilter"><option value="">All tags</option></select>
+        <select id="sort">
+          <option value="newest">Newest first</option>
+          <option value="oldest">Oldest first</option>
+        </select>
+        <select id="pageSize">
+          <option>24</option><option selected>48</option><option>96</option>
+        </select>
+        <button id="apply">Apply</button>
+        <span class="small" id="pageInfo"></span>
+      </div>
+      <div class="controls">
+        <button id="prev" class="pill">← Prev</button>
+        <button id="next" class="pill">Next →</button>
+      </div>
+      <div id="grid" class="grid"></div>
+    </section>
+  </main>
+
+  <script>
+    let state = { offset: 0, limit: 48, tag: "", q: "", sort: "newest", total: 0 };
+
+    const grid = document.getElementById('grid');
+    const countEl = document.getElementById('count');
+    const bulkA = document.getElementById('bulk');
+    const statusEl = document.getElementById('status');
+    const pageInfo = document.getElementById('pageInfo');
+
+    async function fetchPlaylist() {
+      const params = new URLSearchParams({
+        offset: String(state.offset),
+        limit: String(state.limit),
+        sort: state.sort,
+      });
+      if (state.tag) params.set("tag", state.tag);
+      if (state.q) params.set("q", state.q);
+
+      const r = await fetch('/api/playlist?' + params.toString());
+      const data = await r.json();
+      countEl.textContent = data.count ?? 0;
+      state.total = data.count ?? 0;
+
+      // Populate tag dropdown
+      const tagSel = document.getElementById('tagFilter');
+      const cur = tagSel.value;
+      tagSel.innerHTML = '<option value="">All tags</option>' + (data.tags || []).map(t => `<option value="${t}">${t}</option>`).join('');
+      if (cur) tagSel.value = cur;
+
+      // Bulk link (#1) for current filter
+      const bulkR = await fetch('/api/bulk?' + params.toString());
+      const bulkData = await bulkR.json();
+      bulkA.href = (bulkData.groups && bulkData.groups[0]) ? bulkData.groups[0] : '#';
+
+      // Render grid
+      grid.innerHTML = '';
+      const items = data.items || [];
+      const start = state.offset + 1;
+      const end = Math.min(state.offset + state.limit, state.total);
+      pageInfo.textContent = state.total ? `Showing ${start}-${end} of ${state.total}` : 'No results';
+
+      for (const it of items) {
+        const id = it.id;
+        const url = `https://www.youtube.com/watch?v=${id}`;
+        const thumb = `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+        const tags = (it.tags || []).map(t => `<span class="tag">${t}</span>`).join(' ');
+
+        const card = document.createElement('div');
+        card.className = 'card';
+        card.innerHTML = `
+          <img class="thumb" loading="lazy" src="${thumb}" alt="Thumbnail">
+          <div class="meta">
+            <a href="${url}" target="_blank" title="${it.title || id}" style="font-weight:bold; text-decoration:none;">
+              ${it.title}
+            </a>
+            <a href="${url}" target="_blank" title="${it.channel || id}" style="font-weight:bold; text-decoration:none;">
+              ${it.channel}
+            </a>
+          </div>
+          <div class="meta">
+            <div>${tags || '<span class="small">no tags</span>'}</div>
+            <div class="row">
+              <input class="tagInput" type="text" placeholder="tag..." style="width:100px;">
+              <button class="addTag" data-id="${id}">Add</button>
+              <button class="removeBtn" data-id="${id}" style="color:#b00;">Remove</button>
+            </div>
+          </div>
+        `;
+        grid.appendChild(card);
+      }
+
+      // Wire up actions
+      grid.querySelectorAll('.removeBtn').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+          const id = e.currentTarget.getAttribute('data-id');
+          if (!confirm(`Remove ${id}?`)) return;
+          await fetch(`/api/item/${id}`, { method: 'DELETE' });
+          // reset page if list shrank
+          state.offset = Math.max(0, Math.min(state.offset, Math.max(0, state.total - state.limit)));
+          fetchPlaylist();
+        });
+      });
+
+      grid.querySelectorAll('.addTag').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+          const id = e.currentTarget.getAttribute('data-id');
+          const input = e.currentTarget.parentElement.querySelector('.tagInput');
+          const tag = (input.value || '').trim();
+          if (!tag) return;
+          await fetch(`/api/item/${id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'add', tag })
+          });
+          input.value = '';
+          fetchPlaylist();
+        });
+      });
+    }
+
+    // Controls
+    document.getElementById('refresh').addEventListener('click', () => fetchPlaylist());
+    document.getElementById('apply').addEventListener('click', () => {
+      state.q = document.getElementById('q').value.trim();
+      state.tag = document.getElementById('tagFilter').value;
+      state.sort = document.getElementById('sort').value;
+      state.limit = Number(document.getElementById('pageSize').value);
+      state.offset = 0;
+      fetchPlaylist();
+    });
+    document.getElementById('prev').addEventListener('click', () => {
+      state.offset = Math.max(0, state.offset - state.limit);
+      fetchPlaylist();
+    });
+    document.getElementById('next').addEventListener('click', () => {
+      if (state.offset + state.limit < state.total) {
+        state.offset += state.limit;
+        fetchPlaylist();
+      }
+    });
+
+    // Ingest form
+    document.getElementById('ingestForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const links = document.getElementById('links').value;
+      const tags = document.getElementById('tags').value;
+      statusEl.textContent = 'Saving...';
+      try {
+        const r = await fetch('/api/ingest', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ links, tags })
+        });
+        const data = await r.json();
+        if (data.ok) {
+          statusEl.textContent = `Added: ${data.added}, Total: ${data.total}`;
+          document.getElementById('links').value = '';
+          fetchPlaylist();
+        } else {
+          statusEl.textContent = 'Error: ' + (data.error || 'Unknown');
+        }
+      } catch {
+        statusEl.textContent = 'Network error';
+      }
+    });
+
+    // initial load
+    fetchPlaylist();
+  </script>
+</body>
+</html>
+
